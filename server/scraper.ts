@@ -6,6 +6,7 @@ import puppeteer, { type Browser, type ElementHandle, type Page, type HTTPRespon
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { metrics } from './metrics.js';
+import { fetchYahooChartPrice } from './yahooChart.js';
 
 const CACHE_FILE = resolve('server', '.stock-cache.json');
 
@@ -403,56 +404,14 @@ async function getRealtimePrice(
   signal?: AbortSignal,
   fallback?: RealtimePriceData,
 ): Promise<RealtimePriceData> {
-  for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
-    try {
-      const response = await fetch(
-        `https://${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1m&range=1d`,
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': UA,
-          },
-          signal,
-        },
-      );
-      if (!response.ok) {
-        throw new Error(`Yahoo chart API returned ${response.status}`);
-      }
-
-      const body = await response.json() as {
-        chart?: {
-          error?: { description?: string } | null;
-          result?: Array<{
-            meta?: {
-              regularMarketPrice?: number;
-              chartPreviousClose?: number;
-              previousClose?: number;
-              regularMarketChangePercent?: number;
-            };
-          }>;
-        };
-      };
-      const chartError = body.chart?.error?.description;
-      if (chartError) throw new Error(chartError);
-
-      const meta = body.chart?.result?.[0]?.meta;
-      if (!meta) throw new Error(`Yahoo chart API returned no quote metadata for ${ticker}`);
-
-      const price = typeof meta.regularMarketPrice === 'number' ? meta.regularMarketPrice : null;
-      if (price == null) throw new Error(`Yahoo chart API returned no live price for ${ticker}`);
-
-      const prevCloseRaw = meta.chartPreviousClose ?? meta.previousClose;
-      const prevClose = typeof prevCloseRaw === 'number' ? prevCloseRaw : null;
-      const changePercent = typeof meta.regularMarketChangePercent === 'number'
-        ? Math.round(meta.regularMarketChangePercent * 100) / 100
-        : null;
-
-      metrics.log(`${ticker} live price loaded from Yahoo chart API`);
-      return { price, prevClose, changePercent };
-    } catch (err) {
-      if (signal?.aborted) throw new Error('Aborted');
-      metrics.log(`${ticker} chart API failed on ${host}: ${toError(err).message}`);
-    }
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+  try {
+    const chartPrice = await fetchYahooChartPrice(ticker, hosts, UA, signal);
+    metrics.log(`${ticker} live price loaded from Yahoo chart API`);
+    return chartPrice;
+  } catch (err) {
+    if (signal?.aborted) throw new Error('Aborted');
+    metrics.log(`${ticker} chart API failed: ${toError(err).message}`);
   }
 
   const { page, cleanup } = await openPage(signal);

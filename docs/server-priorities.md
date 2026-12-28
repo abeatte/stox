@@ -1,12 +1,10 @@
----
-inclusion: auto
----
-
 # Stox — Server-Side Priorities
 
 When making tradeoffs on server-side performance, function, or logic, use the following heuristic (in priority order):
 
 1. **Accurate client responses** (highest priority): The values returned to the client must be complete and accurate. Never sacrifice data correctness for performance or simplicity.
+   - Reject partial, invalid, or stale results.
+   - Never cache incomplete scrapes or return them through cache-only mode.
 
 2. **Accurate metrics and logs**: Server metrics and logs should always display the current, accurate state of the system. Do not defer, batch, or skip metric/log updates in ways that would misrepresent system state.
 

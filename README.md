@@ -41,3 +41,8 @@ npm run dev
 | `npm run test` | Run tests |
 | `npm run lint` | Lint with ESLint |
 | `npm run kill-server` | Kill any process on port 3001 |
+
+## Repository Guidance
+
+Generic repository-wide instructions are in [AGENTS.md](./AGENTS.md).
+Architecture, testing, server priorities, and delivery details are in [docs/](./docs/).

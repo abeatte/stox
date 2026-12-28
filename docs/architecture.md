@@ -25,3 +25,9 @@ The disk cache stores complete ticker results and earnings metadata.
 - Effective slow-field expiry: the earlier of 72 hours or the next earnings report
 
 `isCompleteResult()` is the quality gate. A result must have a valid positive price and the fields required for its instrument type. Normal equities require sector and industry.
+
+## Process and Storage Boundaries
+
+- `.stock-cache.json` is generated server state and must not be committed.
+- `dist/` is generated build output and must not be committed.
+- `gh-pages` contains deployed site output; source changes belong on `main` or a feature branch.

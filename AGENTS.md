@@ -40,6 +40,28 @@
 ## Delivery
 
 - Keep `main` deployable.
-- Make changes on a branch, pause for validation, then commit and merge only after approval.
+- For implementation tasks, start by fetching and checking out a fresh `main`, then create a focused feature branch.
+- Pause on the feature branch after implementation for user validation.
+- Commit, merge, push, deploy, and clean up only after the user confirms that stage.
+- For documentation-only or explicitly multi-step tasks, keep work in one commit unless the user asks otherwise.
+- Never silently merge, push, deploy, or destroy branch/worktree state.
 - `npm run predeploy` runs lint, tests, and production build.
 - `npm run deploy` publishes the website to GitHub Pages.
+- Verify deployment with an HTTP `200` response and the deployed `gh-pages` commit.
+- Use exact PIDs for process cleanup; stop validation servers before changing tasks.
+- Do not edit the deployed `gh-pages` branch directly.
+
+## Git and Validation Discipline
+
+- Start with `git status --short --branch` and `git pull --ff-only` where appropriate.
+- Preserve unrelated work; stash named, uncommitted work before switching branches and state the stash name.
+- Never reset, force-push, amend, or rewrite history unless explicitly approved.
+- Do not include unrelated lint warnings in a feature summary as failures; report errors separately from warnings.
+- Live Yahoo tests must use valid symbols and tolerate provider throttling, changing prices, and partial third-party responses.
+- Before the final response on a task, verify the worktree, branch state, server state, and deployment state relevant to the task.
+
+## Commit Convention
+
+- Use focused imperative commit subjects.
+- Include the repository-specific Copilot co-author trailer.
+- Do not commit secrets or generated `dist`/cache files.

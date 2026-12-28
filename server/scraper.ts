@@ -398,7 +398,63 @@ async function scrapeBalanceSheet(ticker: string, signal?: AbortSignal): Promise
 // Live price scrape
 // ---------------------------------------------------------------------------
 
-async function getRealtimePrice(ticker: string, signal?: AbortSignal): Promise<RealtimePriceData> {
+async function getRealtimePrice(
+  ticker: string,
+  signal?: AbortSignal,
+  fallback?: RealtimePriceData,
+): Promise<RealtimePriceData> {
+  for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+    try {
+      const response = await fetch(
+        `https://${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1m&range=1d`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': UA,
+          },
+          signal,
+        },
+      );
+      if (!response.ok) {
+        throw new Error(`Yahoo chart API returned ${response.status}`);
+      }
+
+      const body = await response.json() as {
+        chart?: {
+          error?: { description?: string } | null;
+          result?: Array<{
+            meta?: {
+              regularMarketPrice?: number;
+              chartPreviousClose?: number;
+              previousClose?: number;
+              regularMarketChangePercent?: number;
+            };
+          }>;
+        };
+      };
+      const chartError = body.chart?.error?.description;
+      if (chartError) throw new Error(chartError);
+
+      const meta = body.chart?.result?.[0]?.meta;
+      if (!meta) throw new Error(`Yahoo chart API returned no quote metadata for ${ticker}`);
+
+      const price = typeof meta.regularMarketPrice === 'number' ? meta.regularMarketPrice : null;
+      if (price == null) throw new Error(`Yahoo chart API returned no live price for ${ticker}`);
+
+      const prevCloseRaw = meta.chartPreviousClose ?? meta.previousClose;
+      const prevClose = typeof prevCloseRaw === 'number' ? prevCloseRaw : null;
+      const changePercent = typeof meta.regularMarketChangePercent === 'number'
+        ? Math.round(meta.regularMarketChangePercent * 100) / 100
+        : null;
+
+      metrics.log(`${ticker} live price loaded from Yahoo chart API`);
+      return { price, prevClose, changePercent };
+    } catch (err) {
+      if (signal?.aborted) throw new Error('Aborted');
+      metrics.log(`${ticker} chart API failed on ${host}: ${toError(err).message}`);
+    }
+  }
+
   const { page, cleanup } = await openPage(signal);
 
   try {
@@ -455,10 +511,18 @@ async function getRealtimePrice(ticker: string, signal?: AbortSignal): Promise<R
     const changePercent = priceData.changePercent;
 
     if (price == null || isNaN(price)) {
+      if (fallback?.price != null) return fallback;
       throw new Error(`Could not extract live price for ${ticker}`);
     }
 
     return { price, prevClose: prevClose != null && !isNaN(prevClose) ? prevClose : null, changePercent };
+  } catch (err) {
+    if (signal?.aborted) throw new Error('Aborted');
+    if (fallback?.price != null) {
+      metrics.log(`${ticker} using quote-summary price fallback`);
+      return fallback;
+    }
+    throw err;
   } finally {
     await cleanup();
   }
@@ -693,7 +757,11 @@ async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry
 
     // 2. Real-time price (quote summary HTML is CDN-cached and often stale)
     metrics.updateStage(symbol, 1, 'real-time price');
-    const rtData = await getRealtimePrice(symbol, signal);
+    const rtData = await getRealtimePrice(symbol, signal, {
+      price,
+      prevClose,
+      changePercent: null,
+    });
     metrics.updateStage(symbol, 2, 'real-time price ✓');
     price = rtData.price;
     prevClose = rtData.prevClose ?? prevClose;

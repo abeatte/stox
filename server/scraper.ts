@@ -27,6 +27,7 @@ function toError(err: unknown): Error {
 interface CacheEntry {
   data: TickerResult;
   timestamp: number;
+  nextEarningsDate: number | null;
 }
 
 interface TickerResult {
@@ -70,6 +71,7 @@ interface RealtimePriceData {
   price: number | null;
   prevClose: number | null;
   changePercent: number | null;
+  nextEarningsDate?: number | null;
 }
 
 /** A Yahoo Finance field that may contain a raw numeric value. */
@@ -88,6 +90,18 @@ interface QuoteSummaryResult {
   defaultKeyStatistics?: YahooSection;
   assetProfile?: YahooSection;
   price?: YahooSection;
+  calendarEvents?: YahooSection;
+}
+
+interface EarningsDateValue {
+  raw?: number;
+  fmt?: string;
+}
+
+interface EarningsCalendarEvents {
+  earnings?: {
+    earningsDate?: EarningsDateValue[];
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +110,35 @@ interface QuoteSummaryResult {
 
 const cache = new Map<string, CacheEntry>();
 const CACHE_TTL = 72 * 60 * 60 * 1000; // 72 hours
+
+export function isSlowDataCacheValid(entry: CacheEntry, now = Date.now()): boolean {
+  if (!Number.isFinite(entry.timestamp) || entry.timestamp > now) return false;
+  if (now - entry.timestamp >= CACHE_TTL) return false;
+  if (entry.nextEarningsDate != null
+    && Number.isFinite(entry.nextEarningsDate)
+    && now >= entry.nextEarningsDate) {
+    return false;
+  }
+  return true;
+}
+
+export function extractNextEarningsDate(summary: QuoteSummaryResult): number | null {
+  const calendar = summary.calendarEvents as unknown as EarningsCalendarEvents | undefined;
+  const dates = calendar?.earnings?.earningsDate ?? [];
+  const now = Date.now();
+  const futureDates = dates
+    .map((date) => date.raw)
+    .filter((raw): raw is number =>
+      typeof raw === 'number'
+      && Number.isFinite(raw)
+      && raw > 0,
+    )
+    .map((raw) => raw < 1e12 ? raw * 1000 : raw)
+    .filter((timestamp) => timestamp >= now)
+    .sort((a, b) => a - b);
+
+  return futureDates[0] ?? null;
+}
 
 function loadCache(): void {
   try {
@@ -108,7 +151,11 @@ function loadCache(): void {
       : Object.entries(parsed) as [string, CacheEntry][];
 
     for (const [key, value] of entries) {
-      if (Date.now() - value.timestamp < CACHE_TTL) {
+      if (
+        Date.now() - value.timestamp < CACHE_TTL
+        && isCompleteResult(value.data)
+        && isSlowDataCacheValid(value, Date.now())
+      ) {
         cache.set(key, value);
         loaded++;
       }
@@ -566,7 +613,10 @@ function releaseScrapeSlot(): void {
 export function getCachedData(ticker: string): TickerResult | null {
   const symbol = ticker.toUpperCase().trim();
   const entry = cache.get(symbol);
-  return entry?.data ?? null;
+  if (!entry) return null;
+  if (!isCompleteResult(entry.data)) return null;
+  if (!isSlowDataCacheValid(entry, Date.now())) return null;
+  return entry.data;
 }
 
 export async function refreshStock(ticker: string): Promise<TickerResult> {
@@ -622,8 +672,12 @@ export async function fetchTickerData(ticker: string, requestSignal?: AbortSigna
   // Determine whether we can skip the slow stages (balance sheet + profile).
   // We still run stages 1 & 2 so the client gets fresh price data via SSE.
   const cached = cache.get(symbol);
-  const cachedEntry = (cached && Date.now() - cached.timestamp < CACHE_TTL && isCompleteResult(cached.data))
-    ? cached.data
+  const cachedEntry = (
+    cached
+    && isCompleteResult(cached.data)
+    && isSlowDataCacheValid(cached)
+  )
+    ? cached
     : undefined;
 
   let entry = inflight.get(symbol);
@@ -690,7 +744,7 @@ export async function fetchTickerData(ticker: string, requestSignal?: AbortSigna
  *   are skipped and their values are taken from this entry. Only stages 1 & 2
  *   (quote summary + real-time price) are re-fetched.
  */
-async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry?: TickerResult): Promise<TickerResult> {
+async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry?: CacheEntry): Promise<TickerResult> {
   const totalStages = cachedEntry ? 2 : 4;
 
   await acquireScrapeSlot();
@@ -708,8 +762,10 @@ async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry
     const sd = summary.summaryDetail ?? {};
     const ks = summary.defaultKeyStatistics ?? {};
     const ap = summary.assetProfile ?? {};
+    const nextEarningsDate = extractNextEarningsDate(summary);
 
-    const quoteType = toStringVal(summary.price?.quoteType) ?? cachedEntry?.quoteType ?? null;
+    const cachedData = cachedEntry?.data;
+    const quoteType = toStringVal(summary.price?.quoteType) ?? cachedData?.quoteType ?? null;
 
     let price = rawVal(fd.currentPrice) ?? rawVal(summary.price?.regularMarketPrice);
     let prevClose = rawVal(summary.price?.regularMarketPreviousClose);
@@ -748,15 +804,16 @@ async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry
     let industry: string | null;
 
     if (cachedEntry) {
+      const cachedData = cachedEntry.data;
       // Reuse slow-changing fields from cache — skip stages 3 & 4
-      totalAssets = cachedEntry.totalAssets;
-      goodwillNet = cachedEntry.goodwillNet;
-      intangiblesNet = cachedEntry.intangiblesNet;
-      liabilitiesTotal = cachedEntry.liabilitiesTotal;
-      sharesOutstanding = cachedEntry.sharesOutstanding;
-      relatedTickers = cachedEntry.relatedTickers;
-      sector = cachedEntry.sector;
-      industry = cachedEntry.industry;
+      totalAssets = cachedData.totalAssets;
+      goodwillNet = cachedData.goodwillNet;
+      intangiblesNet = cachedData.intangiblesNet;
+      liabilitiesTotal = cachedData.liabilitiesTotal;
+      sharesOutstanding = cachedData.sharesOutstanding;
+      relatedTickers = cachedData.relatedTickers;
+      sector = cachedData.sector;
+      industry = cachedData.industry;
     } else {
       // 3. Balance sheet (goodwill, intangibles, full assets/liabilities)
       metrics.updateStage(symbol, 2, 'balance sheet');
@@ -811,12 +868,20 @@ async function scrapeTickerData(symbol: string, signal: AbortSignal, cachedEntry
       quoteType,
     };
 
-    // Preserve the original cache timestamp when doing a live refresh so the TTL is not reset
-    const timestamp = cachedEntry ? (cache.get(symbol)?.timestamp ?? Date.now()) : Date.now();
-    cache.set(symbol, { data: result, timestamp });
+    // Preserve the slow-data timestamp during live refreshes, but replace its
+    // earnings boundary when Yahoo provides a current calendar date.
+    const timestamp = cachedEntry?.timestamp ?? Date.now();
+    const chartNextEarningsDate = rtData.nextEarningsDate ?? null;
+    const effectiveNextEarningsDate = chartNextEarningsDate
+      ?? nextEarningsDate
+      ?? cachedEntry?.nextEarningsDate
+      ?? null;
+    cache.set(symbol, { data: result, timestamp, nextEarningsDate: effectiveNextEarningsDate });
     if (isCompleteResult(result)) {
       saveCache();
     } else {
+      cache.delete(symbol);
+      saveCache();
       metrics.log(`${symbol} incomplete scrape — not persisting to disk`);
     }
     return result;

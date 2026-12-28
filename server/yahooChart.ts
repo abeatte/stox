@@ -2,6 +2,7 @@ export interface YahooChartPrice {
   price: number;
   prevClose: number | null;
   changePercent: number | null;
+  nextEarningsDate: number | null;
 }
 
 interface YahooChartMeta {
@@ -9,6 +10,9 @@ interface YahooChartMeta {
   chartPreviousClose?: number;
   previousClose?: number;
   regularMarketChangePercent?: number;
+  earningsTimestamp?: number;
+  earningsTimestampStart?: number;
+  earningsTimestampEnd?: number;
 }
 
 interface YahooChartResponse {
@@ -58,7 +62,22 @@ export async function fetchYahooChartPrice(
         ? Math.round(meta.regularMarketChangePercent * 100) / 100
         : null;
 
-      return { price, prevClose, changePercent };
+      const now = Date.now();
+      const earningsCandidates = [
+        meta.earningsTimestamp,
+        meta.earningsTimestampStart,
+        meta.earningsTimestampEnd,
+      ].filter((raw): raw is number =>
+        typeof raw === 'number'
+        && Number.isFinite(raw)
+        && raw > 0,
+      );
+      const nextEarningsDate = earningsCandidates
+        .map((raw) => raw < 1e12 ? raw * 1000 : raw)
+        .filter((timestamp) => timestamp >= now)
+        .sort((a, b) => a - b)[0] ?? null;
+
+      return { price, prevClose, changePercent, nextEarningsDate };
     } catch (err) {
       if (signal?.aborted) throw new Error('Aborted');
       lastError = err instanceof Error ? err : new Error(String(err));

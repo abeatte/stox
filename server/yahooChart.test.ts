@@ -29,6 +29,7 @@ describe('fetchYahooChartPrice', () => {
       price: 343.795,
       prevClose: 340.695,
       changePercent: -0.54,
+      nextEarningsDate: null,
     });
   });
 
@@ -55,6 +56,7 @@ describe('fetchYahooChartPrice', () => {
       price: 343.81,
       prevClose: 342,
       changePercent: null,
+      nextEarningsDate: null,
     });
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
